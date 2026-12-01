@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"runtime"
 	"slices"
 )
 
@@ -18,6 +19,17 @@ var (
 type interfaceAddrs struct {
 	Name  string
 	Addrs []netip.Prefix
+}
+
+// conflictInterfaces returns the interface lister for the conflict warning.
+// On Windows tailmix runs next to the official Tailscale client by design
+// (see docs/windows.md), so a connected client there is not a conflict and
+// the warning is off.
+func conflictInterfaces() func() ([]interfaceAddrs, error) {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	return systemInterfaces
 }
 
 // systemInterfaces lists the host's interfaces and their addresses.
