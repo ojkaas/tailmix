@@ -449,8 +449,6 @@ func runProfiles(ctx context.Context, client managementClient, args []string, de
 		}
 		fmt.Fprintf(deps.stdout, "Profile %q renamed to %q.\n", args[1], result.Name)
 		return nil
-	case "set":
-		return runProfileSet(ctx, client, args[1:], deps)
 	case "enable", "disable", "restart":
 		rest := args[1:]
 		jsonOutput, err := takeBool(&rest, "--json")
@@ -521,10 +519,6 @@ func runProfiles(ctx context.Context, client managementClient, args []string, de
 
 func runProfileAdd(ctx context.Context, client managementClient, args []string, deps dependencies) error {
 	rest := append([]string(nil), args...)
-	hostname, hostnameSet, err := takeString(&rest, "--hostname")
-	if err != nil {
-		return err
-	}
 	stateDir, _, err := takeString(&rest, "--state-dir")
 	if err != nil {
 		return err
@@ -571,9 +565,6 @@ func runProfileAdd(ctx context.Context, client managementClient, args []string, 
 		AuthKey:  authKey,
 		Disabled: disabled,
 	}
-	if hostnameSet {
-		request.Hostname = hostname
-	}
 	result, err := client.AddProfile(ctx, request)
 	if err != nil {
 		return err
@@ -586,38 +577,6 @@ func runProfileAdd(ctx context.Context, client managementClient, args []string, 
 		return nil
 	}
 	fmt.Fprintf(deps.stdout, "Profile %q added (%s).\n", result.Name, result.RuntimeState)
-	return nil
-}
-
-func runProfileSet(ctx context.Context, client managementClient, args []string, deps dependencies) error {
-	rest := append([]string(nil), args...)
-	hostname, hostnameSet, err := takeString(&rest, "--hostname")
-	if err != nil {
-		return err
-	}
-	jsonOutput, err := takeBool(&rest, "--json")
-	if err != nil {
-		return err
-	}
-	name, err := oneOperand(rest, "profile name")
-	if err != nil {
-		return err
-	}
-	if !hostnameSet {
-		return usageError{"profiles set requires --hostname"}
-	}
-	request := controlapi.PatchProfileRequest{}
-	if hostnameSet {
-		request.Hostname = &hostname
-	}
-	result, err := client.PatchProfile(ctx, name, request)
-	if err != nil {
-		return err
-	}
-	if jsonOutput {
-		return writeJSON(deps.stdout, result)
-	}
-	fmt.Fprintf(deps.stdout, "Profile %q updated (%s).\n", result.Name, result.RuntimeState)
 	return nil
 }
 
@@ -1300,17 +1259,31 @@ func writeJSON(w io.Writer, value any) error {
 
 func writeProfiles(w io.Writer, profiles []controlapi.Profile) {
 	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(table, "PROFILE\tKIND\tENABLED\tRUNTIME\tTAILNET\tPEERS\tERROR")
+	fmt.Fprintln(table, "PROFILE\tNODE\tTAILNET\tKIND\tSTATUS\tPEERS")
 	for _, profile := range profiles {
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
-			profile.Name, profile.Kind, yesNo(profile.Enabled), profile.RuntimeState,
-			profile.MagicDNSSuffix, profile.PeerCount, profile.LastError)
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%d\n",
+			profile.Name, profileNodeName(profile), profile.MagicDNSSuffix,
+			profile.Kind, profile.RuntimeState, profile.PeerCount)
 	}
 	_ = table.Flush()
 }
 
+// profileNodeName returns the profile's own machine name in its tailnet, the
+// name shown in the admin console, without the tailnet suffix.
+func profileNodeName(profile controlapi.Profile) string {
+	name := strings.TrimSuffix(profile.SelfDNSName, ".")
+	if suffix := strings.TrimSuffix(profile.MagicDNSSuffix, "."); suffix != "" {
+		name = strings.TrimSuffix(name, "."+suffix)
+	}
+	return name
+}
+
 func writeStatus(w io.Writer, status controlapi.Status) {
-	fmt.Fprintf(w, "STATE\t%s\n\n", status.State)
+	fmt.Fprintf(w, "STATE\t%s\n", status.State)
+	for _, warning := range status.Warnings {
+		fmt.Fprintf(w, "WARNING\t%s\n", warning)
+	}
+	fmt.Fprintln(w)
 	writeProfiles(w, status.Profiles)
 
 	writeStatusSection(w, "IP ROUTES", statusHasIPRoutes(status.IPRoutes), func() {
@@ -1361,7 +1334,6 @@ func writeProfile(w io.Writer, profile controlapi.Profile) {
 		{"Runtime", profile.RuntimeState},
 		{"Backend", profile.BackendState},
 		{"State directory", profile.StateDir},
-		{"Hostname", profile.Hostname},
 		{"Tailnet", profile.MagicDNSSuffix},
 		{"Self DNS", profile.SelfDNSName},
 		{"Accept all routes", yesNo(profile.AcceptAllRoutes)},
@@ -1696,14 +1668,12 @@ const profilesHelp = `Usage:
   tailmix profiles show <profile> [--json]
   tailmix profiles add <profile> [options]
   tailmix profiles rename <profile> <new-profile>
-  tailmix profiles set <profile> --hostname <hostname> [--json]
   tailmix profiles enable <profile> [--json]
   tailmix profiles disable <profile> [--json]
   tailmix profiles restart <profile> [--json]
   tailmix profiles remove <profile> [--purge --yes] [--json]
 
 Add options:
-  --hostname <hostname>
   --state-dir <directory>
   --auth-key-env <variable>
   --auth-key-file <path|->
